@@ -1,6 +1,21 @@
 use serde::{Deserialize, Serialize};
 use std::ops::{Index, IndexMut};
 
+/// Built-in window size used when the config has never stored one.
+pub const DEFAULT_WINDOW_WIDTH: f32 = 740.0;
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 260.0;
+/// Smallest size that still leaves a usable device list and button column.
+pub const MIN_WINDOW_WIDTH: f32 = 560.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 240.0;
+
+fn default_window_width() -> f32 {
+    DEFAULT_WINDOW_WIDTH
+}
+
+fn default_window_height() -> f32 {
+    DEFAULT_WINDOW_HEIGHT
+}
+
 // Configuration data saved to JSON
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ConfigData {
@@ -10,6 +25,33 @@ pub struct ConfigData {
     pub receivers: Vec<crate::device::SavedDevice>,
     #[serde(default)] // Use default if missing
     pub shift_modifiers: ModifiersArray,
+    /// When true, write an XDG autostart entry so the tool launches at login.
+    /// Missing in older config files, which means off.
+    #[serde(default)]
+    pub start_at_login: bool,
+    /// Last window inner size, in logical points. Missing keys keep the built-in default.
+    #[serde(default = "default_window_width")]
+    pub window_width: f32,
+    #[serde(default = "default_window_height")]
+    pub window_height: f32,
+}
+
+impl ConfigData {
+    /// Size to open the window at. Ignores missing, zero, or non-finite values from old files.
+    pub fn restored_window_size(&self) -> [f32; 2] {
+        [
+            sanitize_window_extent(self.window_width, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_WIDTH),
+            sanitize_window_extent(self.window_height, DEFAULT_WINDOW_HEIGHT, MIN_WINDOW_HEIGHT),
+        ]
+    }
+}
+
+fn sanitize_window_extent(value: f32, fallback: f32, min: f32) -> f32 {
+    if value.is_finite() && value >= min {
+        value.min(8192.0)
+    } else {
+        fallback
+    }
 }
 
 // Default values for a new configuration
@@ -19,6 +61,9 @@ impl Default for ConfigData {
             sources: vec![], // Start with no sources configured
             receivers: vec![],
             shift_modifiers: ModifiersArray::default(), // Defaults to all OR
+            start_at_login: false,
+            window_width: DEFAULT_WINDOW_WIDTH,
+            window_height: DEFAULT_WINDOW_HEIGHT,
         }
     }
 }

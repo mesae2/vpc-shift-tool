@@ -3,6 +3,7 @@ pub mod about;
 pub mod config;
 pub mod device;
 pub mod hid_worker;
+pub mod session;
 pub mod state;
 pub mod ui;
 pub mod util;
