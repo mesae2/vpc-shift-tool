@@ -1,21 +1,65 @@
 use crate::about;
-use crate::config::{ShiftModifiers};
+use crate::config::ShiftModifiers;
 use crate::device::VpcDevice; // Assuming VpcDevice has Display impl
-use crate::{ShiftTool, INITIAL_WIDTH, PROGRAM_TITLE}; // Import main struct
 use crate::state::State;
 use crate::util::read_bit; // Import utility
+use crate::{ShiftTool, INITIAL_WIDTH, PROGRAM_TITLE}; // Import main struct
 use eframe::egui::{self, Color32, Context, ScrollArea, Ui};
 
 const DISABLED_COLOR: Color32 = Color32::from_rgb(255, 0, 0); // Red for disabled
+/// Wide enough for "Remove Receiver" and the start-at-login checkbox.
+pub(crate) const BUTTON_COLUMN_WIDTH: f32 = 148.0;
+
+/// Device list on the left, buttons on the right. The list viewport uses the
+/// space left in the window, so resizing the OS window grows the scroll area.
+///
+/// `state` is passed into each column closure so both can mutate the app
+/// without capturing it twice.
+pub(crate) fn show_running_columns<T>(
+    ui: &mut Ui,
+    state: &mut T,
+    list_body: impl FnOnce(&mut T, &mut Ui),
+    button_body: impl FnOnce(&mut T, &mut Ui),
+) -> egui::Rect {
+    let height = ui.available_height().max(0.0);
+    let gap = ui.spacing().item_spacing.x;
+    let list_width = (ui.available_width() - BUTTON_COLUMN_WIDTH - gap).max(160.0);
+    let mut list_viewport = egui::Rect::NOTHING;
+    ui.horizontal(|ui| {
+        ui.set_min_height(height);
+        ui.allocate_ui_with_layout(
+            egui::vec2(list_width, height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_size(egui::vec2(list_width, height));
+                let output = ScrollArea::both()
+                    .id_salt("device_list")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_min_width(list_width);
+                        list_body(state, ui);
+                    });
+                list_viewport = output.inner_rect;
+            },
+        );
+        ui.allocate_ui_with_layout(
+            egui::vec2(BUTTON_COLUMN_WIDTH, height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(BUTTON_COLUMN_WIDTH);
+                button_body(state, ui);
+            },
+        );
+    });
+    list_viewport
+}
 
 // Keep UI drawing functions associated with ShiftTool
 impl ShiftTool {
     // --- Button/Action Handlers (called from draw_running_state) ---
 
     fn handle_start_stop_toggle(&mut self) {
-        if self.config.data.sources.is_empty()
-            || self.config.data.receivers.is_empty()
-        {
+        if self.config.data.sources.is_empty() || self.config.data.receivers.is_empty() {
             log::warn!("Start/Stop ignored: No source or receiver selected.");
             return; // Don't toggle if no devices configured
         }
@@ -50,7 +94,7 @@ impl ShiftTool {
             // If we just stopped it
             log::info!("Worker thread stopped.");
             self.stop_worker_cleanup(); // Perform cleanup actions
-            // Save config on stop
+                                        // Save config on stop
             if let Err(e) = self.config.save() {
                 log::error!("Failed to save config on stop: {}", e);
             }
@@ -103,46 +147,34 @@ pub(crate) fn draw_about_screen(app: &mut ShiftTool, ui: &mut Ui) {
     });
 }
 
-pub(crate) fn draw_running_state(
-    app: &mut ShiftTool,
-    ui: &mut Ui,
-    ctx: &Context,
-) {
+pub(crate) fn draw_running_state(app: &mut ShiftTool, ui: &mut Ui, ctx: &Context) {
     let thread_running = app.get_thread_status();
-    app.refresh_devices(); // Need to be careful about frequent HID API calls
+    // Background scan. A synchronous HidApi enumeration here blocks Wayland pings.
+    app.poll_device_list();
 
     if app.config.data.sources.is_empty() {
         // Ensure at least one source slot exists initially
         app.handle_add_source();
     }
 
-    ui.columns(2, |columns| {
-        columns[0].set_width(612 as f32);
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(&mut columns[0], |ui| {
-                ui.vertical(|ui| {
-                    draw_sources_section(app, ui, thread_running);
-                    ui.separator();
-                    draw_rules_section(app, ui, thread_running);
-                    ui.separator();
-                    draw_receivers_section(app, ui, thread_running);
-                    ui.add_space(10.0);
-                });
-            });
-
-        columns[1].set_width(128 as f32);
-        columns[1].vertical(|ui| {
-            draw_control_buttons(app, ui, ctx, thread_running);
-        });
-    });
+    show_running_columns(
+        ui,
+        app,
+        |app, list_ui| {
+            draw_sources_section(app, list_ui, thread_running);
+            list_ui.separator();
+            draw_rules_section(app, list_ui, thread_running);
+            list_ui.separator();
+            draw_receivers_section(app, list_ui, thread_running);
+            list_ui.add_space(10.0);
+        },
+        |app, button_ui| {
+            draw_control_buttons(app, button_ui, ctx, thread_running);
+        },
+    );
 }
 
-fn draw_sources_section(
-    app: &mut ShiftTool,
-    ui: &mut Ui,
-    thread_running: bool,
-) {
+fn draw_sources_section(app: &mut ShiftTool, ui: &mut Ui, thread_running: bool) {
     ui.heading("Sources");
     for i in 0..app.config.data.sources.len() {
         // --- Immutable Operations First ---
@@ -169,7 +201,8 @@ fn draw_sources_section(
                 device_list, // Pass immutable borrow
                 selected_device_idx,
                 |selected_idx| {
-                    if selected_idx < device_list.len() { // Bounds check
+                    if selected_idx < device_list.len() {
+                        // Bounds check
                         source_config.vendor_id = device_list[selected_idx].vendor_id;
                         source_config.product_id = device_list[selected_idx].product_id;
                         source_config.serial_number =
@@ -182,7 +215,8 @@ fn draw_sources_section(
 
         // Draw status bits for this source
         if let Some(state_arc) = source_states.get(i) {
-            let state_val = match state_arc.lock() { // Use match
+            let state_val = match state_arc.lock() {
+                // Use match
                 Ok(guard) => {
                     log::debug!("UI: Reading source_states[{}] = {}", i, *guard);
                     *guard // Dereference the guard to get the value
@@ -203,7 +237,7 @@ fn draw_sources_section(
                 pid,
                 thread_running,
                 thread_running,
-                true
+                true,
             );
         } else {
             ui.colored_label(Color32::RED, "Error: State mismatch");
@@ -214,11 +248,7 @@ fn draw_sources_section(
     ui.add_space(10.0);
 }
 
-fn draw_rules_section(
-    app: &mut ShiftTool,
-    ui: &mut Ui,
-    thread_running: bool,
-) {
+fn draw_rules_section(app: &mut ShiftTool, ui: &mut Ui, thread_running: bool) {
     ui.heading("Rules & Result");
     ui.horizontal(|ui| {
         ui.label("Rules:");
@@ -256,11 +286,7 @@ fn draw_rules_section(
     ui.add_space(10.0); // Space after the section
 }
 
-fn draw_receivers_section(
-    app: &mut ShiftTool,
-    ui: &mut Ui,
-    thread_running: bool,
-) {
+fn draw_receivers_section(app: &mut ShiftTool, ui: &mut Ui, thread_running: bool) {
     ui.heading("Receivers");
     if app.config.data.receivers.is_empty() {
         ui.label("(Add a receiver using the controls on the right)");
@@ -269,10 +295,8 @@ fn draw_receivers_section(
     for i in 0..app.config.data.receivers.len() {
         // --- Immutable Operations First ---
         let saved_config_for_find = app.config.data.receivers[i].clone();
-        let selected_device_idx = crate::device::find_device_index_for_saved(
-            &app.device_list,
-            &saved_config_for_find,
-        );
+        let selected_device_idx =
+            crate::device::find_device_index_for_saved(&app.device_list, &saved_config_for_find);
 
         // --- Mutable Borrow Scope ---
         let receiver_config = &mut app.config.data.receivers[i];
@@ -290,7 +314,8 @@ fn draw_receivers_section(
                 device_list,
                 selected_device_idx,
                 |selected_idx| {
-                    if selected_idx < device_list.len() { // Bounds check
+                    if selected_idx < device_list.len() {
+                        // Bounds check
                         receiver_config.vendor_id = device_list[selected_idx].vendor_id;
                         receiver_config.product_id = device_list[selected_idx].product_id;
                         receiver_config.serial_number =
@@ -302,7 +327,8 @@ fn draw_receivers_section(
         }); // Mut borrow might end here
 
         if let Some(state_arc) = receiver_states.get(i) {
-            let state_val = match state_arc.lock() { // Use match
+            let state_val = match state_arc.lock() {
+                // Use match
                 Ok(guard) => {
                     log::debug!("UI: Reading receiver_states[{}] = {}", i, *guard);
                     *guard // Dereference the guard to get the value
@@ -321,7 +347,7 @@ fn draw_receivers_section(
                 pid,
                 thread_running,
                 thread_running,
-                true
+                true,
             );
         } else {
             ui.colored_label(Color32::RED, "Error: State mismatch");
@@ -350,17 +376,15 @@ fn device_selector_combo(
     };
 
     ui.add_enabled_ui(!disabled, |ui| {
+        let combo_width = ui.available_width().clamp(180.0, 720.0);
         egui::ComboBox::from_id_salt(id_source)
-            .width(300.0) // Adjust width as needed
+            .width(combo_width)
             .selected_text(selected_text)
             .show_ui(ui, |ui| {
                 for (j, device) in device_list.iter().enumerate() {
                     // Use selectable_value to handle selection logic
                     if ui
-                        .selectable_label(
-                            j == selected_device_idx,
-                            format!("{}", device),
-                        )
+                        .selectable_label(j == selected_device_idx, format!("{}", device))
                         .clicked()
                     {
                         if j != selected_device_idx {
@@ -401,15 +425,17 @@ fn draw_status_bits(
 
                 log::debug!(
                     "  Bit {}: state={}, enabled={}, calculated_selected={}",
-                    j, state_value, is_enabled, bit_is_set
+                    j,
+                    state_value,
+                    is_enabled,
+                    bit_is_set
                 );
 
                 // Use selectable_value for clickable behavior
                 if ui
                     .selectable_label(
                         bit_is_set,
-                        egui::RichText::new(format!("{}", j + 1))
-                            .background_color(color),
+                        egui::RichText::new(format!("{}", j + 1)).background_color(color),
                     )
                     .clicked()
                 {
@@ -430,7 +456,11 @@ fn draw_status_bits(
                 };
                 log::debug!(
                     "  Bit {}: name={}, state={}, enabled={}, calculated_selected={}",
-                    bit_pos, name, state_value, is_enabled, bit_is_set
+                    bit_pos,
+                    name,
+                    state_value,
+                    is_enabled,
+                    bit_is_set
                 );
 
                 if ui
@@ -465,12 +495,7 @@ fn draw_status_bits(
 }
 
 /// Draws the control buttons in the right column.
-fn draw_control_buttons(
-    app: &mut ShiftTool,
-    ui: &mut Ui,
-    ctx: &Context,
-    thread_running: bool,
-) {
+fn draw_control_buttons(app: &mut ShiftTool, ui: &mut Ui, ctx: &Context, thread_running: bool) {
     // Start/Stop Button
     let (start_stop_text, start_stop_color) = if thread_running {
         ("Stop", DISABLED_COLOR)
@@ -491,11 +516,18 @@ fn draw_control_buttons(
     // ui.separator();
 
     // Add/Remove Source Buttons
-    if ui.add_enabled(!thread_running, egui::Button::new("Add Source")).clicked() {
+    if ui
+        .add_enabled(!thread_running, egui::Button::new("Add Source"))
+        .clicked()
+    {
         app.handle_add_source();
     }
-    if app.config.data.sources.len() > 1 { // Only show remove if more than 1
-        if ui.add_enabled(!thread_running, egui::Button::new("Remove Source")).clicked() {
+    if app.config.data.sources.len() > 1 {
+        // Only show remove if more than 1
+        if ui
+            .add_enabled(!thread_running, egui::Button::new("Remove Source"))
+            .clicked()
+        {
             app.handle_remove_source();
         }
     }
@@ -503,11 +535,18 @@ fn draw_control_buttons(
     // ui.separator();
 
     // Add/Remove Receiver Buttons
-    if ui.add_enabled(!thread_running, egui::Button::new("Add Receiver")).clicked() {
+    if ui
+        .add_enabled(!thread_running, egui::Button::new("Add Receiver"))
+        .clicked()
+    {
         app.handle_add_receiver();
     }
-    if !app.config.data.receivers.is_empty() { // Only show remove if > 0
-        if ui.add_enabled(!thread_running, egui::Button::new("Remove Receiver")).clicked() {
+    if !app.config.data.receivers.is_empty() {
+        // Only show remove if > 0
+        if ui
+            .add_enabled(!thread_running, egui::Button::new("Remove Receiver"))
+            .clicked()
+        {
             app.handle_remove_receiver();
         }
     }
@@ -524,7 +563,10 @@ fn draw_control_buttons(
     //     }
     // }
 
-    if ui.add_enabled(!thread_running, egui::Button::new("Refresh Devices")).clicked() {
+    if ui
+        .add_enabled(!thread_running, egui::Button::new("Refresh Devices"))
+        .clicked()
+    {
         log::info!("Refreshing device list manually.");
         app.refresh_devices();
     }
@@ -533,8 +575,81 @@ fn draw_control_buttons(
         app.state = State::About;
     }
 
+    ui.add_space(8.0);
+    let mut start_at_login = app.config.data.start_at_login;
+    let checkbox = ui.checkbox(&mut start_at_login, "Start at login").on_hover_text(
+        "Open the Shift Tool every time you log in. When this is off, it stays closed at the next login even if it was open at shutdown.",
+    );
+    if checkbox.changed() {
+        app.config.data.start_at_login = start_at_login;
+        if let Err(err) = crate::session::apply_start_at_login(start_at_login) {
+            log::error!("Failed to apply start-at-login setting: {err}");
+        }
+        if let Err(err) = app.config.save() {
+            log::error!("Failed to save start-at-login setting: {err}");
+        }
+    }
+
     if ui.button("Exit").clicked() {
         // Ask eframe to close the window. `on_exit` will be called.
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::show_running_columns;
+    use eframe::egui::{self, CentralPanel, Pos2, Rect, Vec2};
+
+    fn list_viewport(screen: Vec2) -> Rect {
+        let ctx = egui::Context::default();
+        let mut found = Rect::NOTHING;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let mut marker = ();
+                    found = show_running_columns(
+                        ui,
+                        &mut marker,
+                        |_, list_ui| {
+                            list_ui.label("Source 1");
+                        },
+                        |_, button_ui| {
+                            button_ui.label("Start");
+                        },
+                    );
+                });
+            },
+        );
+        found
+    }
+
+    #[test]
+    fn device_list_viewport_grows_with_the_window() {
+        let small = list_viewport(Vec2::new(740.0, 260.0));
+        let large = list_viewport(Vec2::new(1200.0, 800.0));
+        assert!(
+            large.width() > small.width() + 200.0,
+            "width {} did not grow from {}",
+            large.width(),
+            small.width()
+        );
+        assert!(
+            large.height() > small.height() + 200.0,
+            "height {} did not grow from {}",
+            large.height(),
+            small.height()
+        );
+        assert!(small.width() > 300.0, "list width {}", small.width());
+        assert!(small.height() > 120.0, "list height {}", small.height());
+        assert!(
+            large.width() < 1200.0 - 100.0,
+            "list width {} left no room for the button column",
+            large.width()
+        );
     }
 }

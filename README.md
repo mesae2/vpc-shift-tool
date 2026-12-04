@@ -80,6 +80,8 @@ The application automatically saves your configuration to:
 - Windows: `%APPDATA%\shift_tool.json`
 - Linux: `~/.config/shift_tool.json`
 
+The same file stores the window size and the **Start at login** checkbox (off when the key is missing, so older files still load). On Linux, turning the checkbox on writes `~/.config/autostart/vpc-shift-tool.desktop`. Turning it off removes that file and keeps Plasma from opening the tool again just because it was still open at shutdown. See TECHNICAL.md for how that interacts with Plasma session restore.
+
 ## Troubleshooting
 
 ### Device Not Detected

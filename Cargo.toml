@@ -22,6 +22,8 @@ log = "0.4.21"
 serde = { version = "1.0.197", features = ["derive"] }
 dirs = { version = "6.0.0", features = [] }
 chrono = "0.4.40"
+libc = "0.2"
+signal-hook = "0.3"
 
 hidapi = { version = "2.6.1", default-features = false }
 
